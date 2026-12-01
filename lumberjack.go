@@ -118,8 +118,8 @@ type Logger struct {
 	file *os.File
 	mu   sync.Mutex
 
-	millCh    chan bool
-	startMill sync.Once
+	millCh   chan bool
+	millDone chan struct{}
 }
 
 var (
@@ -168,11 +168,16 @@ func (l *Logger) Write(p []byte) (n int, err error) {
 	return n, err
 }
 
-// Close implements io.Closer, and closes the current logfile.
+// Close implements io.Closer, and closes the current logfile. It also stops the
+// background goroutine that compresses and removes old log files, waiting for
+// any in-progress run to finish. The Logger may still be used after Close; the
+// next write reopens the file and restarts the goroutine.
 func (l *Logger) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.close()
+	err := l.close()
+	l.stopMill()
+	return err
 }
 
 // close closes the file if it is open.
@@ -397,24 +402,38 @@ func (l *Logger) millRunOnce() error {
 
 // millRun runs in a goroutine to manage post-rotation compression and removal
 // of old log files.
-func (l *Logger) millRun() {
-	for range l.millCh {
+func (l *Logger) millRun(millCh <-chan bool, done chan<- struct{}) {
+	defer close(done)
+	for range millCh {
 		// what am I going to do, log this?
 		_ = l.millRunOnce()
 	}
 }
 
 // mill performs post-rotation compression and removal of stale log files,
-// starting the mill goroutine if necessary.
+// starting the mill goroutine if necessary. Must be called with l.mu held.
 func (l *Logger) mill() {
-	l.startMill.Do(func() {
+	if l.millCh == nil {
 		l.millCh = make(chan bool, 1)
-		go l.millRun()
-	})
+		l.millDone = make(chan struct{})
+		go l.millRun(l.millCh, l.millDone)
+	}
 	select {
 	case l.millCh <- true:
 	default:
 	}
+}
+
+// stopMill stops the mill goroutine, if running, and waits for it to exit.
+// Must be called with l.mu held.
+func (l *Logger) stopMill() {
+	if l.millCh == nil {
+		return
+	}
+	close(l.millCh)
+	<-l.millDone
+	l.millCh = nil
+	l.millDone = nil
 }
 
 // oldLogFiles returns the list of backup log files stored in the same

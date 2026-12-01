@@ -8,6 +8,7 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -42,6 +43,33 @@ func TestNewFile(t *testing.T) {
 	equals(len(b), n, t)
 	existsWithContent(logFile(dir), b, t)
 	fileCount(dir, 1, t)
+}
+
+func TestCloseStopsMillGoroutine(t *testing.T) {
+	currentTime = fakeTime
+	dir := makeTempDir("TestCloseStopsMillGoroutine", t)
+	defer os.RemoveAll(dir)
+
+	before := runtime.NumGoroutine()
+	for i := 0; i < 50; i++ {
+		l := &Logger{
+			Filename:   logFile(dir),
+			MaxBackups: 1,
+		}
+		_, err := l.Write([]byte("boo!"))
+		isNil(err, t)
+		isNil(l.Close(), t)
+	}
+	equals(before, runtime.NumGoroutine(), t)
+
+	// The logger must remain usable after Close.
+	l := &Logger{Filename: logFile(dir)}
+	isNil(l.Close(), t)
+	_, err := l.Write([]byte("boo!"))
+	isNil(err, t)
+	isNil(l.Rotate(), t)
+	isNil(l.Close(), t)
+	equals(before, runtime.NumGoroutine(), t)
 }
 
 func TestOpenExisting(t *testing.T) {
